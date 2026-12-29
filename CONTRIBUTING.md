@@ -7,8 +7,8 @@ One issue, one branch, one pull request.
 | Member | GitHub | Role | Primary Ownership |
 | --- | --- | --- | --- |
 | **Atharva Srivastava** | `@atharvasrivas` | Technical Lead | AI/Automation (`backend/internal/agent/`, `rescue/`, `sentinel/`), Backend Architecture & Integration (`cmd/server/`, `auth/`, `providers/`, `realtime/`, `db/migrations/`), and Final Reviewer/Approver for all PRs |
-| **Arya Verma** | — | Backend & Delivery | Backend features (`backend/internal/trips/`, `splits/`, `db/queries/`, invite codes, undo snapshots), Deployment/DevOps (Render & Vercel), and Pitch |
-| **Tarushi Malhotra** | — | Frontend & Design | Frontend development (`frontend/`) and UI/UX (MapLibre GL, Timeline, Diff UI, Splits & UPI QR, Chaos Simulator) |
+| **Arya Verma** | `@aryaverma3048-web` | Backend & Delivery | Backend features (`backend/internal/trips/`, `splits/`, `db/queries/`, invite codes, undo snapshots), Deployment/DevOps (Render & Vercel), and Pitch |
+| **Tarushi Malhotra** | `@tarushimalhotra1403` | Frontend & Design | Frontend development (`frontend/`) and UI/UX (MapLibre GL, Timeline, Diff UI, Splits & UPI QR, Chaos Simulator) |
 
 Stay in your primary area where possible. If your task requires a change in another area or to a shared database schema / API contract, coordinate in the issue before opening the PR.
 
