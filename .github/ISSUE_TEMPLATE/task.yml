@@ -1,0 +1,23 @@
+name: Task
+description: A scoped piece of work for one contributor
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What needs to be done
+      description: Clear summary of the goal and affected area (backend, frontend, docs, etc.).
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: Concrete checklist used to verify the PR is ready to merge.
+      placeholder: "- [ ] "
+    validations:
+      required: true
+  - type: input
+    id: needs
+    attributes:
+      label: Needs first
+      description: Issue numbers that must be merged before this one (e.g., #3). Leave blank if none.
