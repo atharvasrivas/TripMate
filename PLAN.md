@@ -59,7 +59,7 @@ Both `frontend/` and `backend/` share one Neon Postgres database with strict tab
 - Strict `main` branch protection, `CODEOWNERS`, Issue/PR templates, CI workflow, and GitHub Project Board.
 - **Exit gate:** `main` is protected, collaborators have Write access, and CI runs cleanly on PRs.
 
-### Phase 1 — Auth Smoke Test, Neon DB, Invite Codes & Importer (Hours 0–6)
+### Phase 1 — Auth Smoke Test, Neon DB, Invite Codes & Importer
 - Neon Postgres domain migrations + `sqlc` codegen.
 - Better Auth (`EdDSA` JWT + Google OAuth + Email/Password) ↔ Go Chi JWKS middleware end-to-end smoke test.
 - `POST /api/trips/import` using `gemini-3.5-flash-lite` + Geoapify geocoding.
@@ -67,7 +67,7 @@ Both `frontend/` and `backend/` share one Neon Postgres database with strict tab
 - Split-screen Next.js UI with MapLibre GL + OpenFreeMap and Timeline view.
 - **Exit gate:** Two users on separate browsers can sign in, join the same trip via code, and see the imported itinerary on the map.
 
-### Phase 2 — Grounded Rescue Engine, Live Splits & Multi-Phone SSE (Hours 6–14)
+### Phase 2 — Grounded Rescue Engine, Live Splits & Multi-Phone SSE
 - Concurrent `errgroup` provider layer: Open-Meteo (`forecast_days=7`), Geoapify Places + Matrix (`1.35×` rain buffer) + Routing (GeoJSON polylines), and `openhours/v2`.
 - `gemini-3.8-flash` structured rescue selector + Go deterministic validator & category-cost calculator returning Options A, B, C, and D.
 - One-tap Cancel + Refund toggle (`refund` vs. `cancellation_fee` sunk cost).
@@ -75,12 +75,12 @@ Both `frontend/` and `backend/` share one Neon Postgres database with strict tab
 - Direct Render SSE hub broadcasting itinerary, rescue, and expense updates to all joined phones.
 - **Exit gate:** Triggering rain returns 4 verified rescue options with real route polylines, applying one updates all connected phones live, and splits balance to the exact paisa.
 
-### Phase 3 — Proactive Sentinel, Undo & Invariant Tests (Hours 14–19)
+### Phase 3 — Proactive Sentinel, Undo & Invariant Tests
 - Proactive Sentinel loop (`time.Ticker` + manual trigger): `GO` / `CAUTION` / `NO_GO` weather scoring, closing-time watchdog, and background rescue pre-search with live SSE alerts.
 - Versioned Postgres snapshots for instant 1-tap Undo + Before/After Diff UI.
 - Automated Go unit tests verifying: 0 locked stops touched, 100% verified Place/Stop IDs, exact paisa split sums, and min-transfer accuracy.
 - **Exit gate:** All Go invariant tests and frontend typecheck/build checks pass in CI.
 
-### Phase 4 — Demo Polish & Gated Stretch (Hours 19–24)
+### Phase 4 — Demo Polish & Gated Stretch
 - Pre-warm Render via `/health`, verify `ubud_30.json` fallback, and rehearse the Rahul/Tina/Anjali Ubud Day 2 live multi-phone walkthrough.
 - **Strictly gated stretch goals** (only after core passes all tests): Offline PWA (`Dexie.js`), Browser Web Push / Inngest cron, Receipt Photo Scan, Flight-Delay stub, and Group Voting.
