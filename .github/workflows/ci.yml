@@ -28,7 +28,7 @@ jobs:
         if: steps.check.outputs.exists == 'true'
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
       - name: Format check
         if: steps.check.outputs.exists == 'true'
