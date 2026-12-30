@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/atharvasrivas/tripmate/backend/internal/auth"
 	"github.com/atharvasrivas/tripmate/backend/internal/config"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -31,9 +32,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
+
 	var pool *pgxpool.Pool
 	if cfg.DatabaseURL != "" {
-		poolCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		poolCtx, cancel := context.WithTimeout(rootCtx, 10*time.Second)
 		pool, err = pgxpool.New(poolCtx, cfg.DatabaseURL)
 		cancel()
 		if err != nil {
@@ -46,9 +50,24 @@ func main() {
 		logger.Warn("DATABASE_URL is not set; starting without database pool")
 	}
 
+	var verifier auth.Verifier
+	if cfg.JWKSURL != "" {
+		lazyVerifier, err := auth.NewLazyJWKSVerifier(rootCtx, cfg.JWKSURL, cfg.JWTIssuer, cfg.JWTAudience)
+		if err != nil {
+			logger.Error("invalid JWKS configuration", "jwks_url", cfg.JWKSURL, "error", err)
+			os.Exit(1)
+		}
+		verifier = lazyVerifier
+		if lazyVerifier.Ready() {
+			logger.Info("Better Auth EdDSA JWKS verifier configured", "jwks_url", cfg.JWKSURL)
+		} else {
+			logger.Warn("JWKS_URL not reachable at startup; verifier will initialize automatically once available", "jwks_url", cfg.JWKSURL)
+		}
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           newRouter(cfg, logger),
+		Handler:           newRouter(cfg, logger, verifier),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -75,7 +94,7 @@ func main() {
 	logger.Info("shutdown complete")
 }
 
-func newRouter(cfg config.Config, logger *slog.Logger) http.Handler {
+func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
@@ -100,6 +119,25 @@ func newRouter(cfg config.Config, logger *slog.Logger) http.Handler {
 		}); err != nil {
 			logger.Error("failed to encode health response", "error", err)
 		}
+	})
+
+	r.Route("/api", func(api chi.Router) {
+		api.Use(auth.RequireAuth(verifier))
+
+		api.Get("/me", func(w http.ResponseWriter, r *http.Request) {
+			id, ok := auth.IdentityFromContext(r.Context())
+			if !ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized"})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			if err := json.NewEncoder(w).Encode(id); err != nil {
+				logger.Error("failed to encode /api/me response", "error", err)
+			}
+		})
 	})
 
 	return r
