@@ -31,7 +31,7 @@ func TestHealthEndpointIsDBFree(t *testing.T) {
 		FrontendOrigin: "http://localhost:3000",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := newRouter(cfg, logger, nil, nil)
+	handler := newRouter(cfg, logger, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -60,7 +60,7 @@ func TestCORSAllowsConfiguredOrigin(t *testing.T) {
 		FrontendOrigin: "https://tripmate.vercel.app",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := newRouter(cfg, logger, nil, nil)
+	handler := newRouter(cfg, logger, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodOptions, "/health", nil)
 	req.Header.Set("Origin", "https://tripmate.vercel.app")
@@ -84,7 +84,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	t.Run("valid token returns authenticated user", func(t *testing.T) {
 		handler := newRouter(cfg, logger, stubVerifier{
 			id: auth.Identity{UserID: "usr_42", Email: "atharva@example.com", Name: "Atharva"},
-		}, nil)
+		}, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		req.Header.Set("Authorization", "Bearer valid-token")
@@ -105,7 +105,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	})
 
 	t.Run("invalid token returns 401", func(t *testing.T) {
-		handler := newRouter(cfg, logger, stubVerifier{err: errors.New("bad token")}, nil)
+		handler := newRouter(cfg, logger, stubVerifier{err: errors.New("bad token")}, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		req.Header.Set("Authorization", "Bearer bad-token")
@@ -121,7 +121,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	t.Run("trips route returns 503 when database is unconfigured", func(t *testing.T) {
 		handler := newRouter(cfg, logger, stubVerifier{
 			id: auth.Identity{UserID: "usr_42"},
-		}, nil)
+		}, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/trips", nil)
 		req.Header.Set("Authorization", "Bearer valid-token")
