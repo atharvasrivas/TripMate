@@ -14,6 +14,7 @@ import (
 	"github.com/atharvasrivas/tripmate/backend/internal/agent"
 	"github.com/atharvasrivas/tripmate/backend/internal/auth"
 	"github.com/atharvasrivas/tripmate/backend/internal/config"
+	"github.com/atharvasrivas/tripmate/backend/internal/realtime"
 	"github.com/atharvasrivas/tripmate/backend/internal/trips"
 )
 
@@ -35,7 +36,7 @@ func TestHealthEndpointIsDBFree(t *testing.T) {
 		FrontendOrigin: "http://localhost:3000",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := newRouter(cfg, logger, nil, nil, nil)
+	handler := newRouter(cfg, logger, nil, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -64,7 +65,7 @@ func TestCORSAllowsConfiguredOrigin(t *testing.T) {
 		FrontendOrigin: "https://tripmate.vercel.app",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := newRouter(cfg, logger, nil, nil, nil)
+	handler := newRouter(cfg, logger, nil, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodOptions, "/health", nil)
 	req.Header.Set("Origin", "https://tripmate.vercel.app")
@@ -88,7 +89,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	t.Run("valid token returns authenticated user", func(t *testing.T) {
 		handler := newRouter(cfg, logger, stubVerifier{
 			id: auth.Identity{UserID: "usr_42", Email: "atharva@example.com", Name: "Atharva"},
-		}, nil, nil)
+		}, nil, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		req.Header.Set("Authorization", "Bearer valid-token")
@@ -109,7 +110,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	})
 
 	t.Run("invalid token returns 401", func(t *testing.T) {
-		handler := newRouter(cfg, logger, stubVerifier{err: errors.New("bad token")}, nil, nil)
+		handler := newRouter(cfg, logger, stubVerifier{err: errors.New("bad token")}, nil, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		req.Header.Set("Authorization", "Bearer bad-token")
@@ -125,7 +126,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	t.Run("trips route returns 503 when database is unconfigured", func(t *testing.T) {
 		handler := newRouter(cfg, logger, stubVerifier{
 			id: auth.Identity{UserID: "usr_42"},
-		}, nil, nil)
+		}, nil, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/trips", nil)
 		req.Header.Set("Authorization", "Bearer valid-token")
@@ -153,10 +154,11 @@ func TestRouterMountsTripsAndImportTogether(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tripHandler := trips.NewHandler(noopTripsStore{}, nil, logger)
 	importer := agent.NewImporter(nil, nil, nil, logger)
+	sseHandler := realtime.NewHandler(realtime.NewHub(), nil, logger)
 
 	handler := newRouter(cfg, logger, stubVerifier{
 		id: auth.Identity{UserID: "usr_42"},
-	}, tripHandler, importer)
+	}, tripHandler, importer, sseHandler)
 
 	// Verify GET /api/trips reaches trips.Handler.
 	reqList := httptest.NewRequest(http.MethodGet, "/api/trips", nil)
@@ -174,5 +176,14 @@ func TestRouterMountsTripsAndImportTogether(t *testing.T) {
 	handler.ServeHTTP(recImport, reqImport)
 	if recImport.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected POST /api/trips/import -> 503 (reached importer), got %d (%s)", recImport.Code, recImport.Body.String())
+	}
+
+	// Verify GET /api/trips/{tripId}/events reaches realtime.Handler (returns 503 because membership lookup is nil, NOT 404).
+	reqSSE := httptest.NewRequest(http.MethodGet, "/api/trips/11111111-1111-1111-1111-111111111111/events", nil)
+	reqSSE.Header.Set("Authorization", "Bearer valid-token")
+	recSSE := httptest.NewRecorder()
+	handler.ServeHTTP(recSSE, reqSSE)
+	if recSSE.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected GET /api/trips/{tripId}/events -> 503 (reached SSE handler), got %d (%s)", recSSE.Code, recSSE.Body.String())
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/atharvasrivas/tripmate/backend/internal/auth"
 	"github.com/atharvasrivas/tripmate/backend/internal/config"
 	"github.com/atharvasrivas/tripmate/backend/internal/providers"
+	"github.com/atharvasrivas/tripmate/backend/internal/realtime"
 	"github.com/atharvasrivas/tripmate/backend/internal/trips"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -53,11 +54,15 @@ func main() {
 		logger.Warn("DATABASE_URL is not set; starting without database pool")
 	}
 
+	sseHub := realtime.NewHub()
+
 	var tripHandler *trips.Handler
 	var importer *agent.Importer
+	var sseHandler *realtime.Handler
 	if pool != nil {
 		tripStore := trips.NewPGStore(pool)
-		tripHandler = trips.NewHandler(tripStore, tripStore, logger)
+		tripHandler = trips.NewHandler(tripStore, tripStore, logger).WithBroadcaster(sseHub)
+		sseHandler = realtime.NewHandler(sseHub, tripStore, logger)
 
 		var geminiGen agent.StructuredGenerator
 		if cfg.GeminiAPIKey != "" {
@@ -91,7 +96,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           newRouter(cfg, logger, verifier, tripHandler, importer),
+		Handler:           newRouter(cfg, logger, verifier, tripHandler, importer, sseHandler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -118,7 +123,7 @@ func main() {
 	logger.Info("shutdown complete")
 }
 
-func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler, importer *agent.Importer) http.Handler {
+func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler, importer *agent.Importer, sseHandler *realtime.Handler) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
@@ -170,6 +175,16 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, t
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": "trip importer unavailable"})
+			})
+		}
+
+		if sseHandler != nil {
+			api.Get("/trips/{tripId}/events", sseHandler.ServeHTTP)
+		} else {
+			api.Get("/trips/{tripId}/events", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "realtime sync unavailable"})
 			})
 		}
 

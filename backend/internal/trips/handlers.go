@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/atharvasrivas/tripmate/backend/internal/auth"
+	"github.com/atharvasrivas/tripmate/backend/internal/realtime"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -15,9 +16,10 @@ const maxRequestBodyBytes = 1 << 20 // 1 MiB
 
 // Handler exposes authenticated REST endpoints for trips, stops, and lock toggling.
 type Handler struct {
-	store   Store
-	members auth.MembershipLookup
-	logger  *slog.Logger
+	store       Store
+	members     auth.MembershipLookup
+	broadcaster realtime.Broadcaster
+	logger      *slog.Logger
 }
 
 // NewHandler creates a Handler for trip and stop routes.
@@ -30,6 +32,23 @@ func NewHandler(store Store, members auth.MembershipLookup, logger *slog.Logger)
 		members: members,
 		logger:  logger,
 	}
+}
+
+// WithBroadcaster attaches an optional SSE broadcaster for live multi-phone sync.
+func (h *Handler) WithBroadcaster(b realtime.Broadcaster) *Handler {
+	h.broadcaster = b
+	return h
+}
+
+func (h *Handler) broadcast(tripID string, eventType realtime.EventType, payload any) {
+	if h.broadcaster == nil {
+		return
+	}
+	h.broadcaster.Publish(tripID, realtime.Event{
+		Type:    eventType,
+		TripID:  tripID,
+		Payload: payload,
+	})
 }
 
 // RegisterRoutes mounts trip and stop endpoints onto an authenticated Chi router.
@@ -193,6 +212,7 @@ func (h *Handler) listStops(w http.ResponseWriter, r *http.Request) {
 	if stops == nil {
 		stops = []StopDTO{}
 	}
+	h.broadcast(tripID, realtime.EventItineraryUpdated, map[string]any{"action": "stops_reordered"})
 	writeJSON(w, http.StatusOK, stops)
 }
 
@@ -243,6 +263,7 @@ func (h *Handler) createStop(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, h.logger, "create stop", err)
 		return
 	}
+	h.broadcast(tripID, realtime.EventItineraryUpdated, map[string]any{"action": "stop_created", "stopId": created.ID})
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -279,6 +300,7 @@ func (h *Handler) updateStop(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, h.logger, "update stop", err)
 		return
 	}
+	h.broadcast(tripID, realtime.EventItineraryUpdated, map[string]any{"action": "stop_updated", "stopId": updated.ID})
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -296,6 +318,7 @@ func (h *Handler) deleteStop(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, h.logger, "delete stop", err)
 		return
 	}
+	h.broadcast(tripID, realtime.EventItineraryUpdated, map[string]any{"action": "stop_deleted", "stopId": stopID})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -331,6 +354,7 @@ func (h *Handler) reorderStops(w http.ResponseWriter, r *http.Request) {
 	if stops == nil {
 		stops = []StopDTO{}
 	}
+	h.broadcast(tripID, realtime.EventItineraryUpdated, map[string]any{"action": "stops_reordered"})
 	writeJSON(w, http.StatusOK, stops)
 }
 
@@ -359,6 +383,7 @@ func (h *Handler) toggleStopLock(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, h.logger, "toggle stop lock", err)
 		return
 	}
+	h.broadcast(tripID, realtime.EventItineraryUpdated, map[string]any{"action": "stop_lock_toggled", "stopId": updated.ID, "isLocked": updated.IsLocked})
 	writeJSON(w, http.StatusOK, updated)
 }
 
