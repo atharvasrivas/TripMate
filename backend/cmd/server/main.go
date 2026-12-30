@@ -13,6 +13,7 @@ import (
 
 	"github.com/atharvasrivas/tripmate/backend/internal/auth"
 	"github.com/atharvasrivas/tripmate/backend/internal/config"
+	"github.com/atharvasrivas/tripmate/backend/internal/trips"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
@@ -50,6 +51,12 @@ func main() {
 		logger.Warn("DATABASE_URL is not set; starting without database pool")
 	}
 
+	var tripHandler *trips.Handler
+	if pool != nil {
+		tripStore := trips.NewPGStore(pool)
+		tripHandler = trips.NewHandler(tripStore, tripStore, logger)
+	}
+
 	var verifier auth.Verifier
 	if cfg.JWKSURL != "" {
 		lazyVerifier, err := auth.NewLazyJWKSVerifier(rootCtx, cfg.JWKSURL, cfg.JWTIssuer, cfg.JWTAudience)
@@ -67,7 +74,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           newRouter(cfg, logger, verifier),
+		Handler:           newRouter(cfg, logger, verifier, tripHandler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -94,7 +101,7 @@ func main() {
 	logger.Info("shutdown complete")
 }
 
-func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier) http.Handler {
+func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
@@ -138,6 +145,18 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier) h
 				logger.Error("failed to encode /api/me response", "error", err)
 			}
 		})
+
+		if tripHandler != nil {
+			tripHandler.RegisterRoutes(api)
+		} else {
+			unavailable := func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "database unavailable"})
+			}
+			api.HandleFunc("/trips", unavailable)
+			api.HandleFunc("/trips/*", unavailable)
+		}
 	})
 
 	return r

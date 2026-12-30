@@ -6,10 +6,27 @@ package sqlc
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
+	CreateStop(ctx context.Context, arg CreateStopParams) (Stop, error)
+	CreateTrip(ctx context.Context, arg CreateTripParams) (Trip, error)
+	DeleteStop(ctx context.Context, arg DeleteStopParams) (int64, error)
+	DeleteTrip(ctx context.Context, id pgtype.UUID) (int64, error)
+	GetNextStopOrderIndex(ctx context.Context, arg GetNextStopOrderIndexParams) (int32, error)
+	GetStopByID(ctx context.Context, arg GetStopByIDParams) (Stop, error)
+	GetTripByID(ctx context.Context, id pgtype.UUID) (Trip, error)
+	GetTripMemberRole(ctx context.Context, arg GetTripMemberRoleParams) (string, error)
+	InsertTripOwner(ctx context.Context, arg InsertTripOwnerParams) (TripMember, error)
+	ListStopsByTrip(ctx context.Context, tripID pgtype.UUID) ([]Stop, error)
+	ListTripsByUser(ctx context.Context, userID string) ([]Trip, error)
 	Ping(ctx context.Context) (int32, error)
+	ReorderStop(ctx context.Context, arg ReorderStopParams) (Stop, error)
+	UpdateStop(ctx context.Context, arg UpdateStopParams) (Stop, error)
+	UpdateStopLock(ctx context.Context, arg UpdateStopLockParams) (Stop, error)
+	UpdateTrip(ctx context.Context, arg UpdateTripParams) (Trip, error)
 }
 
 var _ Querier = (*Queries)(nil)
