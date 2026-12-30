@@ -16,6 +16,7 @@ import (
 	"github.com/atharvasrivas/tripmate/backend/internal/config"
 	"github.com/atharvasrivas/tripmate/backend/internal/providers"
 	"github.com/atharvasrivas/tripmate/backend/internal/realtime"
+	"github.com/atharvasrivas/tripmate/backend/internal/splits"
 	"github.com/atharvasrivas/tripmate/backend/internal/trips"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -57,11 +58,13 @@ func main() {
 	sseHub := realtime.NewHub()
 
 	var tripHandler *trips.Handler
+	var splitsHandler *splits.Handler
 	var importer *agent.Importer
 	var sseHandler *realtime.Handler
 	if pool != nil {
 		tripStore := trips.NewPGStore(pool)
 		tripHandler = trips.NewHandler(tripStore, tripStore, logger).WithBroadcaster(sseHub)
+		splitsHandler = splits.NewHandler(splits.NewPGStore(pool), tripStore, logger).WithBroadcaster(sseHub)
 		sseHandler = realtime.NewHandler(sseHub, tripStore, logger)
 
 		var geminiGen agent.StructuredGenerator
@@ -94,9 +97,14 @@ func main() {
 		}
 	}
 
+	var extraRoutes []func(chi.Router)
+	if splitsHandler != nil {
+		extraRoutes = append(extraRoutes, splitsHandler.RegisterRoutes)
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           newRouter(cfg, logger, verifier, tripHandler, importer, sseHandler),
+		Handler:           newRouter(cfg, logger, verifier, tripHandler, importer, sseHandler, extraRoutes...),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -123,7 +131,7 @@ func main() {
 	logger.Info("shutdown complete")
 }
 
-func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler, importer *agent.Importer, sseHandler *realtime.Handler) http.Handler {
+func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler, importer *agent.Importer, sseHandler *realtime.Handler, extraRoutes ...func(chi.Router)) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
@@ -198,6 +206,12 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, t
 			}
 			api.HandleFunc("/trips", unavailable)
 			api.HandleFunc("/trips/*", unavailable)
+		}
+
+		for _, register := range extraRoutes {
+			if register != nil {
+				register(api)
+			}
 		}
 	})
 
