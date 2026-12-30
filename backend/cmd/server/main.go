@@ -11,8 +11,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/atharvasrivas/tripmate/backend/internal/agent"
 	"github.com/atharvasrivas/tripmate/backend/internal/auth"
 	"github.com/atharvasrivas/tripmate/backend/internal/config"
+	"github.com/atharvasrivas/tripmate/backend/internal/providers"
 	"github.com/atharvasrivas/tripmate/backend/internal/trips"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -52,9 +54,24 @@ func main() {
 	}
 
 	var tripHandler *trips.Handler
+	var importer *agent.Importer
 	if pool != nil {
 		tripStore := trips.NewPGStore(pool)
 		tripHandler = trips.NewHandler(tripStore, tripStore, logger)
+
+		var geminiGen agent.StructuredGenerator
+		if cfg.GeminiAPIKey != "" {
+			if gc, gErr := agent.NewGeminiClient(rootCtx, cfg.GeminiAPIKey); gErr != nil {
+				logger.Warn("failed to initialize Gemini client", "error", gErr)
+			} else {
+				geminiGen = gc
+			}
+		}
+		var geocoder providers.Geocoder
+		if cfg.GeoapifyAPIKey != "" {
+			geocoder = providers.NewGeoapifyGeocoder(cfg.GeoapifyAPIKey)
+		}
+		importer = agent.NewImporter(geminiGen, geocoder, agent.NewPGImportStore(pool), logger)
 	}
 
 	var verifier auth.Verifier
@@ -74,7 +91,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           newRouter(cfg, logger, verifier, tripHandler),
+		Handler:           newRouter(cfg, logger, verifier, tripHandler, importer),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -101,7 +118,7 @@ func main() {
 	logger.Info("shutdown complete")
 }
 
-func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler) http.Handler {
+func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler, importer *agent.Importer) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
@@ -145,6 +162,16 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, t
 				logger.Error("failed to encode /api/me response", "error", err)
 			}
 		})
+
+		if importer != nil {
+			api.Post("/trips/import", importer.HandleImport)
+		} else {
+			api.Post("/trips/import", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "trip importer unavailable"})
+			})
+		}
 
 		if tripHandler != nil {
 			tripHandler.RegisterRoutes(api)

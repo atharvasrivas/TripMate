@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,8 +11,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/atharvasrivas/tripmate/backend/internal/agent"
 	"github.com/atharvasrivas/tripmate/backend/internal/auth"
 	"github.com/atharvasrivas/tripmate/backend/internal/config"
+	"github.com/atharvasrivas/tripmate/backend/internal/trips"
 )
 
 type stubVerifier struct {
@@ -31,7 +35,7 @@ func TestHealthEndpointIsDBFree(t *testing.T) {
 		FrontendOrigin: "http://localhost:3000",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := newRouter(cfg, logger, nil, nil)
+	handler := newRouter(cfg, logger, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -60,7 +64,7 @@ func TestCORSAllowsConfiguredOrigin(t *testing.T) {
 		FrontendOrigin: "https://tripmate.vercel.app",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := newRouter(cfg, logger, nil, nil)
+	handler := newRouter(cfg, logger, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodOptions, "/health", nil)
 	req.Header.Set("Origin", "https://tripmate.vercel.app")
@@ -84,7 +88,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	t.Run("valid token returns authenticated user", func(t *testing.T) {
 		handler := newRouter(cfg, logger, stubVerifier{
 			id: auth.Identity{UserID: "usr_42", Email: "atharva@example.com", Name: "Atharva"},
-		}, nil)
+		}, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		req.Header.Set("Authorization", "Bearer valid-token")
@@ -105,7 +109,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	})
 
 	t.Run("invalid token returns 401", func(t *testing.T) {
-		handler := newRouter(cfg, logger, stubVerifier{err: errors.New("bad token")}, nil)
+		handler := newRouter(cfg, logger, stubVerifier{err: errors.New("bad token")}, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		req.Header.Set("Authorization", "Bearer bad-token")
@@ -121,7 +125,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	t.Run("trips route returns 503 when database is unconfigured", func(t *testing.T) {
 		handler := newRouter(cfg, logger, stubVerifier{
 			id: auth.Identity{UserID: "usr_42"},
-		}, nil)
+		}, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/trips", nil)
 		req.Header.Set("Authorization", "Bearer valid-token")
@@ -133,4 +137,42 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 			t.Errorf("expected 503, got %d (%s)", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+type noopTripsStore struct{ trips.Store }
+
+func (noopTripsStore) ListTripsByUser(_ context.Context, _ string) ([]trips.TripDTO, error) {
+	return []trips.TripDTO{}, nil
+}
+
+func TestRouterMountsTripsAndImportTogether(t *testing.T) {
+	cfg := config.Config{
+		Port:           "8080",
+		FrontendOrigin: "http://localhost:3000",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tripHandler := trips.NewHandler(noopTripsStore{}, nil, logger)
+	importer := agent.NewImporter(nil, nil, nil, logger)
+
+	handler := newRouter(cfg, logger, stubVerifier{
+		id: auth.Identity{UserID: "usr_42"},
+	}, tripHandler, importer)
+
+	// Verify GET /api/trips reaches trips.Handler.
+	reqList := httptest.NewRequest(http.MethodGet, "/api/trips", nil)
+	reqList.Header.Set("Authorization", "Bearer valid-token")
+	recList := httptest.NewRecorder()
+	handler.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("expected GET /api/trips -> 200, got %d (%s)", recList.Code, recList.Body.String())
+	}
+
+	// Verify POST /api/trips/import reaches agent.Importer (returns 503 because keys are nil, NOT 405 Method Not Allowed).
+	reqImport := httptest.NewRequest(http.MethodPost, "/api/trips/import", bytes.NewBufferString(`{"rawText":"Ubud"}`))
+	reqImport.Header.Set("Authorization", "Bearer valid-token")
+	recImport := httptest.NewRecorder()
+	handler.ServeHTTP(recImport, reqImport)
+	if recImport.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected POST /api/trips/import -> 503 (reached importer), got %d (%s)", recImport.Code, recImport.Body.String())
+	}
 }
