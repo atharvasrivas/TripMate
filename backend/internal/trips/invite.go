@@ -9,6 +9,7 @@ import (
 
 	"github.com/atharvasrivas/tripmate/backend/db/sqlc"
 	"github.com/atharvasrivas/tripmate/backend/internal/auth"
+	"github.com/atharvasrivas/tripmate/backend/internal/realtime"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 )
@@ -78,6 +79,9 @@ func (h *Handler) joinTrip(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeStoreError(w, h.logger, "join trip", err)
 		return
+	}
+	if !alreadyMember {
+		h.broadcast(trip.ID, realtime.EventMemberJoined, map[string]any{"memberId": member.ID, "displayName": member.DisplayName})
 	}
 
 	writeJSON(w, http.StatusOK, JoinTripResponse{

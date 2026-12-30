@@ -61,7 +61,7 @@ func main() {
 	var sseHandler *realtime.Handler
 	if pool != nil {
 		tripStore := trips.NewPGStore(pool)
-		tripHandler = trips.NewHandler(tripStore, tripStore, logger)
+		tripHandler = trips.NewHandler(tripStore, tripStore, logger).WithBroadcaster(sseHub)
 		sseHandler = realtime.NewHandler(sseHub, tripStore, logger)
 
 		var geminiGen agent.StructuredGenerator
