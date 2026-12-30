@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -167,6 +168,86 @@ func TestJWKSVerifierAndMiddleware(t *testing.T) {
 				t.Errorf("expected 401, got %d", rec.Code)
 			}
 		})
+	}
+}
+
+func TestLazyJWKSVerifierRecoversAfterStartup(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ed25519 key: %v", err)
+	}
+
+	const (
+		kid      = "tripmate-lazy-key"
+		issuer   = "http://localhost:3000"
+		audience = "http://localhost:3000"
+	)
+
+	var available atomic.Bool
+	jwksPayload := map[string]any{
+		"keys": []map[string]string{
+			{
+				"kty": "OKP",
+				"crv": "Ed25519",
+				"alg": "EdDSA",
+				"use": "sig",
+				"kid": kid,
+				"x":   base64.RawURLEncoding.EncodeToString(pub),
+			},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !available.Load() {
+			http.Error(w, "starting up", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(jwksPayload)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	verifier, err := NewLazyJWKSVerifier(ctx, srv.URL, issuer, audience)
+	if err != nil {
+		t.Fatalf("NewLazyJWKSVerifier failed: %v", err)
+	}
+
+	protected := RequireAuth(verifier)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := IdentityFromContext(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(id)
+	}))
+
+	validToken := signTestToken(t, priv, kid, betterAuthClaims{
+		Email: "atharva@example.com",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   "user_lazy",
+			Issuer:    issuer,
+			Audience:  jwt.ClaimStrings{audience},
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(5 * time.Minute)),
+		},
+	})
+
+	req1 := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req1.Header.Set("Authorization", "Bearer "+validToken)
+	rec1 := httptest.NewRecorder()
+	protected.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusUnauthorized && rec1.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 401 or 503 while JWKS is unavailable, got %d", rec1.Code)
+	}
+
+	// Bring JWKS online and verify automatic recovery without restart.
+	available.Store(true)
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req2.Header.Set("Authorization", "Bearer "+validToken)
+	rec2 := httptest.NewRecorder()
+	protected.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 after JWKS recovery, got %d (%s)", rec2.Code, rec2.Body.String())
 	}
 }
 

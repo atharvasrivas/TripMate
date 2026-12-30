@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -28,6 +29,10 @@ func RequireAuth(verifier Verifier) func(http.Handler) http.Handler {
 
 			identity, err := verifier.Verify(token)
 			if err != nil {
+				if errors.Is(err, ErrVerifierUnavailable) {
+					writeJSONError(w, http.StatusServiceUnavailable, "authentication verifier unavailable")
+					return
+				}
 				writeJSONError(w, http.StatusUnauthorized, "invalid or expired token")
 				return
 			}

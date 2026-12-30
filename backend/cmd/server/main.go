@@ -52,11 +52,16 @@ func main() {
 
 	var verifier auth.Verifier
 	if cfg.JWKSURL != "" {
-		verifier, err = auth.NewJWKSVerifier(rootCtx, cfg.JWKSURL, cfg.JWTIssuer, cfg.JWTAudience)
+		lazyVerifier, err := auth.NewLazyJWKSVerifier(rootCtx, cfg.JWKSURL, cfg.JWTIssuer, cfg.JWTAudience)
 		if err != nil {
-			logger.Warn("JWKS verifier not ready at startup; protected routes will return 503 until JWKS_URL is reachable", "jwks_url", cfg.JWKSURL, "error", err)
-		} else {
+			logger.Error("invalid JWKS configuration", "jwks_url", cfg.JWKSURL, "error", err)
+			os.Exit(1)
+		}
+		verifier = lazyVerifier
+		if lazyVerifier.Ready() {
 			logger.Info("Better Auth EdDSA JWKS verifier configured", "jwks_url", cfg.JWKSURL)
+		} else {
+			logger.Warn("JWKS_URL not reachable at startup; verifier will initialize automatically once available", "jwks_url", cfg.JWKSURL)
 		}
 	}
 
