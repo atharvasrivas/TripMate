@@ -37,11 +37,14 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Route("/trips", func(tr chi.Router) {
 		tr.Get("/", h.listTrips)
 		tr.Post("/", h.createTrip)
+		tr.Post("/join", h.joinTrip)
 
 		tr.Route("/{tripId}", func(one chi.Router) {
 			one.Get("/", h.getTrip)
 			one.Patch("/", h.updateTrip)
 			one.Delete("/", h.deleteTrip)
+			h.registerInviteRoutes(one)
+			h.registerMemberRoutes(one)
 
 			one.Route("/stops", func(sr chi.Router) {
 				sr.Get("/", h.listStops)

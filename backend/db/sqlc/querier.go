@@ -11,6 +11,7 @@ import (
 )
 
 type Querier interface {
+	CountTripOwners(ctx context.Context, tripID pgtype.UUID) (int32, error)
 	CreateStop(ctx context.Context, arg CreateStopParams) (Stop, error)
 	CreateTrip(ctx context.Context, arg CreateTripParams) (Trip, error)
 	DeleteStop(ctx context.Context, arg DeleteStopParams) (int64, error)
@@ -18,15 +19,23 @@ type Querier interface {
 	GetNextStopOrderIndex(ctx context.Context, arg GetNextStopOrderIndexParams) (int32, error)
 	GetStopByID(ctx context.Context, arg GetStopByIDParams) (Stop, error)
 	GetTripByID(ctx context.Context, id pgtype.UUID) (Trip, error)
+	GetTripByInviteCode(ctx context.Context, btrim string) (Trip, error)
+	GetTripMemberByID(ctx context.Context, arg GetTripMemberByIDParams) (TripMember, error)
+	GetTripMemberByUser(ctx context.Context, arg GetTripMemberByUserParams) (TripMember, error)
 	GetTripMemberRole(ctx context.Context, arg GetTripMemberRoleParams) (string, error)
+	InsertTripMemberIfNotExists(ctx context.Context, arg InsertTripMemberIfNotExistsParams) (TripMember, error)
 	InsertTripOwner(ctx context.Context, arg InsertTripOwnerParams) (TripMember, error)
 	ListStopsByTrip(ctx context.Context, tripID pgtype.UUID) ([]Stop, error)
+	ListTripMembers(ctx context.Context, tripID pgtype.UUID) ([]TripMember, error)
 	ListTripsByUser(ctx context.Context, userID string) ([]Trip, error)
 	Ping(ctx context.Context) (int32, error)
 	ReorderStop(ctx context.Context, arg ReorderStopParams) (Stop, error)
 	UpdateStop(ctx context.Context, arg UpdateStopParams) (Stop, error)
 	UpdateStopLock(ctx context.Context, arg UpdateStopLockParams) (Stop, error)
 	UpdateTrip(ctx context.Context, arg UpdateTripParams) (Trip, error)
+	UpdateTripInviteCode(ctx context.Context, arg UpdateTripInviteCodeParams) (string, error)
+	UpdateTripMemberProfile(ctx context.Context, arg UpdateTripMemberProfileParams) (TripMember, error)
+	UpdateTripMemberRole(ctx context.Context, arg UpdateTripMemberRoleParams) (TripMember, error)
 }
 
 var _ Querier = (*Queries)(nil)
