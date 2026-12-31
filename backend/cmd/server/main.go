@@ -13,9 +13,11 @@ import (
 
 	"github.com/atharvasrivas/tripmate/backend/internal/agent"
 	"github.com/atharvasrivas/tripmate/backend/internal/auth"
+	"github.com/atharvasrivas/tripmate/backend/internal/cache"
 	"github.com/atharvasrivas/tripmate/backend/internal/config"
 	"github.com/atharvasrivas/tripmate/backend/internal/providers"
 	"github.com/atharvasrivas/tripmate/backend/internal/realtime"
+	"github.com/atharvasrivas/tripmate/backend/internal/rescue"
 	"github.com/atharvasrivas/tripmate/backend/internal/trips"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -54,11 +56,23 @@ func main() {
 		logger.Warn("DATABASE_URL is not set; starting without database pool")
 	}
 
+	appCache, cacheErr := cache.NewFromEnv(rootCtx)
+	if cacheErr != nil {
+		logger.Warn("failed to initialize Redis cache; falling back to in-memory cache", "error", cacheErr)
+		appCache = cache.NewMemoryCache()
+	}
+	defer func() {
+		if err := appCache.Close(); err != nil {
+			logger.Warn("failed to close cache", "error", err)
+		}
+	}()
+
 	sseHub := realtime.NewHub()
 
 	var tripHandler *trips.Handler
 	var importer *agent.Importer
 	var sseHandler *realtime.Handler
+	var rescueHandler *rescue.Handler
 	if pool != nil {
 		tripStore := trips.NewPGStore(pool)
 		tripHandler = trips.NewHandler(tripStore, tripStore, logger).WithBroadcaster(sseHub)
@@ -77,6 +91,16 @@ func main() {
 			geocoder = providers.NewGeoapifyGeocoder(cfg.GeoapifyAPIKey)
 		}
 		importer = agent.NewImporter(geminiGen, geocoder, agent.NewPGImportStore(pool), logger)
+
+		weatherClient := providers.NewOpenMeteoClient(appCache)
+		var geoClient *providers.GeoapifyClient
+		if cfg.GeoapifyAPIKey != "" {
+			geoClient = providers.NewGeoapifyClient(cfg.GeoapifyAPIKey, appCache)
+		}
+		rescueSelector := agent.NewGeminiRescueSelector(geminiGen)
+		bundleFetcher := rescue.NewLiveBundleFetcher(weatherClient, geoClient)
+		rescueEngine := rescue.NewEngine(rescueSelector, bundleFetcher, sseHub, "data/ubud_30.json", logger)
+		rescueHandler = rescue.NewHandler(rescueEngine, tripStore, tripStore, sseHub, logger)
 	}
 
 	var verifier auth.Verifier
@@ -96,7 +120,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           newRouter(cfg, logger, verifier, tripHandler, importer, sseHandler),
+		Handler:           newRouter(cfg, logger, verifier, tripHandler, importer, sseHandler, rescueHandler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -123,7 +147,7 @@ func main() {
 	logger.Info("shutdown complete")
 }
 
-func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler, importer *agent.Importer, sseHandler *realtime.Handler) http.Handler {
+func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler, importer *agent.Importer, sseHandler *realtime.Handler, rescueHandler *rescue.Handler) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
@@ -186,6 +210,19 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, t
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": "realtime sync unavailable"})
 			})
+		}
+
+		if rescueHandler != nil {
+			api.Post("/trips/{tripId}/rescue", rescueHandler.HandleRescue)
+			api.Post("/trips/{tripId}/rescue/apply", rescueHandler.HandleApply)
+		} else {
+			rescueUnavailable := func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "rescue service unavailable"})
+			}
+			api.Post("/trips/{tripId}/rescue", rescueUnavailable)
+			api.Post("/trips/{tripId}/rescue/apply", rescueUnavailable)
 		}
 
 		if tripHandler != nil {
