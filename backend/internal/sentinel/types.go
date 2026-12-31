@@ -33,10 +33,25 @@ type StopEvaluation struct {
 }
 
 // CheckRequest is the JSON body for POST /api/trips/{tripId}/sentinel/check.
+// Optional threshold fields let travelers tune weather sensitivity per check while preserving safe defaults.
 type CheckRequest struct {
-	DayNumber    int32  `json:"dayNumber,omitempty"`
-	SimulateRain bool   `json:"simulateRain,omitempty"`
-	Reason       string `json:"reason,omitempty"`
+	DayNumber         int32    `json:"dayNumber,omitempty"`
+	SimulateRain      bool     `json:"simulateRain,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
+	RainProbThreshold *int     `json:"rainProbThreshold,omitempty"`
+	HeatThresholdC    *float64 `json:"heatThresholdC,omitempty"`
+	BaseTransitMins   *int     `json:"baseTransitMins,omitempty"`
+}
+
+// Thresholds holds configurable weather and transit spillover parameters for Sentinel evaluation.
+type Thresholds struct {
+	RainProbNoGo    int
+	RainProbCaution int
+	RainMMNoGo      float64
+	RainMMCaution   float64
+	HeatNoGoC       float64
+	HeatCautionC    float64
+	BaseTransitMins int
 }
 
 // CheckResult is returned by Sentinel.CheckTrip and POST /api/trips/{tripId}/sentinel/check.

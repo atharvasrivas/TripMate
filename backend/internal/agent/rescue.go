@@ -43,14 +43,23 @@ type RescueSelector interface {
 	SelectRescuePlans(ctx context.Context, promptContext string) ([]LlmRescuePlanSelection, error)
 }
 
-// GeminiRescueSelector implements RescueSelector using ModelFlash (gemini-3.8-flash).
+// GeminiRescueSelector implements RescueSelector using Gemini Flash (default gemini-3.8-flash).
 type GeminiRescueSelector struct {
-	gen StructuredGenerator
+	gen   StructuredGenerator
+	model string
 }
 
 // NewGeminiRescueSelector creates a rescue selector backed by Gemini 3.8 Flash.
 func NewGeminiRescueSelector(gen StructuredGenerator) *GeminiRescueSelector {
-	return &GeminiRescueSelector{gen: gen}
+	return &GeminiRescueSelector{gen: gen, model: ModelFlash}
+}
+
+// WithModel overrides the Gemini model used for rescue plan selection.
+func (s *GeminiRescueSelector) WithModel(model string) *GeminiRescueSelector {
+	if trimmed := strings.TrimSpace(model); trimmed != "" {
+		s.model = trimmed
+	}
+	return s
 }
 
 // SelectRescuePlans asks Gemini 3.8 Flash for Budget Guardian, Minimum Friction, and Smart Day-Swap selections.
@@ -68,7 +77,7 @@ func (s *GeminiRescueSelector) SelectRescuePlans(ctx context.Context, promptCont
 		"4) NEVER perform money or travel-time arithmetic; the Go backend computes all costs and transit deltas. " +
 		"5) Return 3 plans: strategy='budget' (Budget Guardian), strategy='proximity' (Minimum Friction), and strategy='dayswap' (Smart Day-Swap)."
 
-	rawJSON, err := s.gen.GenerateJSON(ctx, ModelFlash, systemPrompt, strings.TrimSpace(promptContext), rescueSelectionSchema())
+	rawJSON, err := s.gen.GenerateJSON(ctx, s.model, systemPrompt, strings.TrimSpace(promptContext), rescueSelectionSchema())
 	if err != nil {
 		return nil, err
 	}

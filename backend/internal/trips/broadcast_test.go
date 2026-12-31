@@ -98,6 +98,29 @@ func TestTripsMutationsBroadcastSSEEvents(t *testing.T) {
 		t.Fatal("timed out waiting for stop_lock_toggled SSE event")
 	}
 
+	// Read-only GET /stops must NEVER broadcast an SSE event (prevents infinite refetch loops).
+	listReq := httptest.NewRequest(http.MethodGet, "/trips/"+createdTrip.ID+"/stops", nil)
+	listReq = listReq.WithContext(auth.WithIdentity(listReq.Context(), auth.Identity{UserID: "u_owner"}))
+	listRec := httptest.NewRecorder()
+	r.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list stops failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+	select {
+	case evt := <-eventsCh:
+		t.Fatalf("GET /stops unexpectedly broadcast SSE event: %+v", evt)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Deleting a locked stop must be rejected with 409 Conflict until explicitly unlocked.
+	delLockedReq := httptest.NewRequest(http.MethodDelete, "/trips/"+createdTrip.ID+"/stops/"+createdStop.ID, nil)
+	delLockedReq = delLockedReq.WithContext(auth.WithIdentity(delLockedReq.Context(), auth.Identity{UserID: "u_owner"}))
+	delLockedRec := httptest.NewRecorder()
+	r.ServeHTTP(delLockedRec, delLockedReq)
+	if delLockedRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when deleting locked stop, got %d (%s)", delLockedRec.Code, delLockedRec.Body.String())
+	}
+
 	// New member joins via invite code -> expects member_joined.
 	joinReq := httptest.NewRequest(http.MethodPost, "/trips/join", bytes.NewBufferString(`{"inviteCode":"`+createdTrip.InviteCode+`"}`))
 	joinReq = joinReq.WithContext(auth.WithIdentity(joinReq.Context(), auth.Identity{UserID: "u_tina", Name: "Tina"}))

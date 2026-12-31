@@ -92,16 +92,16 @@ func main() {
 		if cfg.GeoapifyAPIKey != "" {
 			geocoder = providers.NewGeoapifyGeocoder(cfg.GeoapifyAPIKey)
 		}
-		importer = agent.NewImporter(geminiGen, geocoder, agent.NewPGImportStore(pool), logger)
+		importer = agent.NewImporter(geminiGen, geocoder, agent.NewPGImportStore(pool), logger).WithModel(cfg.GeminiImportModel)
 
 		weatherClient := providers.NewOpenMeteoClient(appCache)
 		var geoClient *providers.GeoapifyClient
 		if cfg.GeoapifyAPIKey != "" {
 			geoClient = providers.NewGeoapifyClient(cfg.GeoapifyAPIKey, appCache)
 		}
-		rescueSelector := agent.NewGeminiRescueSelector(geminiGen)
+		rescueSelector := agent.NewGeminiRescueSelector(geminiGen).WithModel(cfg.GeminiRescueModel)
 		bundleFetcher := rescue.NewLiveBundleFetcher(weatherClient, geoClient)
-		rescueEngine := rescue.NewEngine(rescueSelector, bundleFetcher, sseHub, "data/ubud_30.json", logger)
+		rescueEngine := rescue.NewEngine(rescueSelector, bundleFetcher, sseHub, cfg.RescueFallbackPath, logger)
 		rescueHandler = rescue.NewHandler(rescueEngine, tripStore, rescue.NewPGApplier(pool), tripStore, sseHub, logger)
 
 		sentinelWatcher := sentinel.NewWatcher(
@@ -168,8 +168,12 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, t
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
+	allowedOrigins := cfg.AllowedOrigins
+	if len(allowedOrigins) == 0 && cfg.FrontendOrigin != "" {
+		allowedOrigins = []string{cfg.FrontendOrigin}
+	}
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   []string{cfg.FrontendOrigin},
+		AllowedOrigins:   allowedOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Cache-Control", "Last-Event-ID"},
 		ExposedHeaders:   []string{"X-Request-ID"},

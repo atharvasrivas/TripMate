@@ -30,9 +30,47 @@ func IsIndoorEnvironment(env string) bool {
 	}
 }
 
-// EvaluateWeather scores a stop as GO, CAUTION, or NO_GO using Open-Meteo hourly metrics
-// and respecting indoor vs. outdoor immunity.
+// DefaultThresholds returns TripMate's baseline Go/No-Go weather and transit thresholds.
+func DefaultThresholds() Thresholds {
+	return Thresholds{
+		RainProbNoGo:    rainProbNoGoThreshold,
+		RainProbCaution: rainProbCautionThreshold,
+		RainMMNoGo:      rainMMNoGoThreshold,
+		RainMMCaution:   rainMMCautionThreshold,
+		HeatNoGoC:       heatNoGoThresholdC,
+		HeatCautionC:    heatCautionThresholdC,
+		BaseTransitMins: defaultBaseTransitMins,
+	}
+}
+
+// ResolveThresholds applies optional user overrides from CheckRequest onto DefaultThresholds.
+func ResolveThresholds(req CheckRequest) Thresholds {
+	t := DefaultThresholds()
+	if req.RainProbThreshold != nil && *req.RainProbThreshold > 0 && *req.RainProbThreshold <= 100 {
+		t.RainProbNoGo = *req.RainProbThreshold
+		if t.RainProbCaution >= t.RainProbNoGo {
+			t.RainProbCaution = max(1, t.RainProbNoGo-15)
+		}
+	}
+	if req.HeatThresholdC != nil && *req.HeatThresholdC >= 20 && *req.HeatThresholdC <= 55 {
+		t.HeatNoGoC = *req.HeatThresholdC
+		if t.HeatCautionC >= t.HeatNoGoC {
+			t.HeatCautionC = t.HeatNoGoC - 3.0
+		}
+	}
+	if req.BaseTransitMins != nil && *req.BaseTransitMins > 0 && *req.BaseTransitMins <= 180 {
+		t.BaseTransitMins = *req.BaseTransitMins
+	}
+	return t
+}
+
+// EvaluateWeather scores a stop as GO, CAUTION, or NO_GO using default thresholds.
 func EvaluateWeather(stop trips.StopDTO, hourly *providers.HourlyForecast, simulateRain bool) (StopStatus, string, providers.HourlyForecast) {
+	return EvaluateWeatherWithThresholds(stop, hourly, simulateRain, DefaultThresholds())
+}
+
+// EvaluateWeatherWithThresholds scores a stop using configurable Thresholds and indoor immunity.
+func EvaluateWeatherWithThresholds(stop trips.StopDTO, hourly *providers.HourlyForecast, simulateRain bool, t Thresholds) (StopStatus, string, providers.HourlyForecast) {
 	var used providers.HourlyForecast
 	if simulateRain {
 		used = providers.HourlyForecast{
@@ -53,23 +91,23 @@ func EvaluateWeather(stop trips.StopDTO, hourly *providers.HourlyForecast, simul
 		return StatusGo, "no forecast available for slot", used
 	}
 
-	if used.PrecipitationProbability > rainProbNoGoThreshold {
-		return StatusNoGo, fmt.Sprintf("heavy rain probability (%d%% > %d%%)", used.PrecipitationProbability, rainProbNoGoThreshold), used
+	if used.PrecipitationProbability > t.RainProbNoGo {
+		return StatusNoGo, fmt.Sprintf("heavy rain probability (%d%% > %d%%)", used.PrecipitationProbability, t.RainProbNoGo), used
 	}
-	if used.PrecipitationMM >= rainMMNoGoThreshold {
+	if used.PrecipitationMM >= t.RainMMNoGo {
 		return StatusNoGo, fmt.Sprintf("heavy precipitation (%.1f mm/h)", used.PrecipitationMM), used
 	}
-	if used.TemperatureC > heatNoGoThresholdC {
-		return StatusNoGo, fmt.Sprintf("extreme heat (%.1f°C > %.0f°C)", used.TemperatureC, heatNoGoThresholdC), used
+	if used.TemperatureC > t.HeatNoGoC {
+		return StatusNoGo, fmt.Sprintf("extreme heat (%.1f°C > %.0f°C)", used.TemperatureC, t.HeatNoGoC), used
 	}
 
-	if used.PrecipitationProbability >= rainProbCautionThreshold {
+	if used.PrecipitationProbability >= t.RainProbCaution {
 		return StatusCaution, fmt.Sprintf("moderate rain risk (%d%%)", used.PrecipitationProbability), used
 	}
-	if used.PrecipitationMM >= rainMMCautionThreshold {
+	if used.PrecipitationMM >= t.RainMMCaution {
 		return StatusCaution, fmt.Sprintf("light-to-moderate rain (%.1f mm/h)", used.PrecipitationMM), used
 	}
-	if used.TemperatureC >= heatCautionThresholdC {
+	if used.TemperatureC >= t.HeatCautionC {
 		return StatusCaution, fmt.Sprintf("high heat advisory (%.1f°C)", used.TemperatureC), used
 	}
 
@@ -106,13 +144,22 @@ func EvaluateClosingWatchdog(stop trips.StopDTO, baseTransitMins int, isRaining 
 
 // EvaluateStop runs both weather Go/No-Go and venue closing watchdog checks for a stop.
 func EvaluateStop(stop trips.StopDTO, forecast providers.WeatherForecast, baseTransitMins int, simulateRain bool) StopEvaluation {
+	t := DefaultThresholds()
+	if baseTransitMins > 0 {
+		t.BaseTransitMins = baseTransitMins
+	}
+	return EvaluateStopWithThresholds(stop, forecast, t, simulateRain)
+}
+
+// EvaluateStopWithThresholds runs weather Go/No-Go and closing watchdog using custom Thresholds.
+func EvaluateStopWithThresholds(stop trips.StopDTO, forecast providers.WeatherForecast, t Thresholds, simulateRain bool) StopEvaluation {
 	hourly := matchHourlyForecast(forecast, stop.Date, stop.StartTime)
-	wStatus, wReason, used := EvaluateWeather(stop, hourly, simulateRain)
+	wStatus, wReason, used := EvaluateWeatherWithThresholds(stop, hourly, simulateRain, t)
 
 	isRaining := simulateRain ||
-		used.PrecipitationProbability > rainProbNoGoThreshold ||
-		used.PrecipitationMM >= rainMMCautionThreshold
-	hours := EvaluateClosingWatchdog(stop, baseTransitMins, isRaining)
+		used.PrecipitationProbability > t.RainProbNoGo ||
+		used.PrecipitationMM >= t.RainMMCaution
+	hours := EvaluateClosingWatchdog(stop, t.BaseTransitMins, isRaining)
 
 	overall := wStatus
 	reasons := make([]string, 0, 2)
