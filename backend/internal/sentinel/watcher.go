@@ -148,10 +148,11 @@ func (w *Watcher) CheckTrip(ctx context.Context, trip trips.TripDTO, allStops []
 	overall := StatusGo
 	anyRain := req.SimulateRain
 
+	thresholds := ResolveThresholds(req)
 	for _, s := range targetStops {
-		ev := EvaluateStop(s, forecast, defaultBaseTransitMins, req.SimulateRain)
+		ev := EvaluateStopWithThresholds(s, forecast, thresholds, req.SimulateRain)
 		evaluations = append(evaluations, ev)
-		if ev.PrecipitationProbability > rainProbNoGoThreshold || ev.PrecipitationMM >= rainMMCautionThreshold {
+		if ev.PrecipitationProbability > thresholds.RainProbNoGo || ev.PrecipitationMM >= thresholds.RainMMCaution {
 			anyRain = true
 		}
 		if ev.Status == StatusNoGo {

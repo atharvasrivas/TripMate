@@ -368,6 +368,16 @@ func TestSentinelHTTPHandlerSimulateRainAndRBAC(t *testing.T) {
 		}
 	})
 
+	t.Run("user-configurable rainProbThreshold overrides default 60%", func(t *testing.T) {
+		customProb := 35
+		th := ResolveThresholds(CheckRequest{RainProbThreshold: &customProb})
+		outdoor := stops[0]
+		got, _, _ := EvaluateWeatherWithThresholds(outdoor, &providers.HourlyForecast{PrecipitationProbability: 40, TemperatureC: 28}, false, th)
+		if got != StatusNoGo {
+			t.Fatalf("expected NO_GO when rainProb=40 > custom threshold 35, got %s", got)
+		}
+	})
+
 	t.Run("editor triggers simulateRain and caches 4 rescue options", func(t *testing.T) {
 		h := NewHandler(w, store, stubMembership{role: auth.RoleEditor, isMember: true}, nil)
 		rec := httptest.NewRecorder()

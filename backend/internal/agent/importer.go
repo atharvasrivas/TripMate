@@ -92,6 +92,7 @@ type Importer struct {
 	gen       StructuredGenerator
 	geocoder  providers.Geocoder
 	persister ImportPersister
+	model     string
 	logger    *slog.Logger
 }
 
@@ -104,8 +105,17 @@ func NewImporter(gen StructuredGenerator, geocoder providers.Geocoder, persister
 		gen:       gen,
 		geocoder:  geocoder,
 		persister: persister,
+		model:     ModelFlashLite,
 		logger:    logger,
 	}
+}
+
+// WithModel overrides the Gemini model used for trip importing.
+func (im *Importer) WithModel(model string) *Importer {
+	if trimmed := strings.TrimSpace(model); trimmed != "" {
+		im.model = trimmed
+	}
+	return im
 }
 
 // HandleImport serves POST /api/trips/import for authenticated users.
@@ -184,7 +194,7 @@ func (im *Importer) importFromRawText(ctx context.Context, identity auth.Identit
 		"Return valid 24h HH:MM startTime and integer paise estimatedCostMinor (0 if unknown)."
 
 	userPrompt := fmt.Sprintf("Extract the trip and ordered stops from these notes:\n\n%s", rawText)
-	rawJSON, err := im.gen.GenerateJSON(ctx, ModelFlashLite, systemPrompt, userPrompt, importResponseSchema())
+	rawJSON, err := im.gen.GenerateJSON(ctx, im.model, systemPrompt, userPrompt, importResponseSchema())
 	if err != nil {
 		return ImportedTripDraft{}, err
 	}
@@ -270,7 +280,7 @@ func (im *Importer) importFromParameters(ctx context.Context, identity auth.Iden
 		strings.Join(poolLines, "\n"),
 	)
 
-	rawJSON, err := im.gen.GenerateJSON(ctx, ModelFlashLite, systemPrompt, userPrompt, importResponseSchema())
+	rawJSON, err := im.gen.GenerateJSON(ctx, im.model, systemPrompt, userPrompt, importResponseSchema())
 	if err != nil {
 		return ImportedTripDraft{}, err
 	}

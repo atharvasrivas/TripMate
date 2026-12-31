@@ -212,7 +212,6 @@ func (h *Handler) listStops(w http.ResponseWriter, r *http.Request) {
 	if stops == nil {
 		stops = []StopDTO{}
 	}
-	h.broadcast(tripID, realtime.EventItineraryUpdated, map[string]any{"action": "stops_reordered"})
 	writeJSON(w, http.StatusOK, stops)
 }
 
@@ -311,6 +310,16 @@ func (h *Handler) deleteStop(w http.ResponseWriter, r *http.Request) {
 	}
 	stopID, ok := requireUUIDParam(w, r, "stopId")
 	if !ok {
+		return
+	}
+
+	existing, err := h.store.GetStopByID(r.Context(), tripID, stopID)
+	if err != nil {
+		writeStoreError(w, h.logger, "get stop before delete", err)
+		return
+	}
+	if existing.IsLocked {
+		writeError(w, http.StatusConflict, "cannot delete a locked stop; unlock it first")
 		return
 	}
 
