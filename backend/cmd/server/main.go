@@ -15,6 +15,7 @@ import (
 	"github.com/atharvasrivas/tripmate/backend/internal/auth"
 	"github.com/atharvasrivas/tripmate/backend/internal/cache"
 	"github.com/atharvasrivas/tripmate/backend/internal/config"
+	appmw "github.com/atharvasrivas/tripmate/backend/internal/middleware"
 	"github.com/atharvasrivas/tripmate/backend/internal/providers"
 	"github.com/atharvasrivas/tripmate/backend/internal/realtime"
 	"github.com/atharvasrivas/tripmate/backend/internal/rescue"
@@ -168,6 +169,7 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, t
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
+	r.Use(appmw.RequestLogger(logger))
 	allowedOrigins := cfg.AllowedOrigins
 	if len(allowedOrigins) == 0 && cfg.FrontendOrigin != "" {
 		allowedOrigins = []string{cfg.FrontendOrigin}
@@ -211,8 +213,10 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, t
 			}
 		})
 
+		aiLimiter := appmw.NewRateLimiter(cfg.AIRateLimitPerMin)
+
 		if importer != nil {
-			api.Post("/trips/import", importer.HandleImport)
+			api.Post("/trips/import", aiLimiter.Middleware(importer.HandleImport))
 		} else {
 			api.Post("/trips/import", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -232,7 +236,7 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, t
 		}
 
 		if rescueHandler != nil {
-			api.Post("/trips/{tripId}/rescue", rescueHandler.HandleRescue)
+			api.Post("/trips/{tripId}/rescue", aiLimiter.Middleware(rescueHandler.HandleRescue))
 			api.Post("/trips/{tripId}/rescue/apply", rescueHandler.HandleApply)
 		} else {
 			rescueUnavailable := func(w http.ResponseWriter, _ *http.Request) {
@@ -245,7 +249,7 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, t
 		}
 
 		if sentinelHandler != nil {
-			api.Post("/trips/{tripId}/sentinel/check", sentinelHandler.HandleCheck)
+			api.Post("/trips/{tripId}/sentinel/check", aiLimiter.Middleware(sentinelHandler.HandleCheck))
 			api.Get("/trips/{tripId}/sentinel/rescue", sentinelHandler.HandleGetCachedRescue)
 		} else {
 			sentinelUnavailable := func(w http.ResponseWriter, _ *http.Request) {
