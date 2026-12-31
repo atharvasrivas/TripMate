@@ -15,6 +15,7 @@ import (
 	"github.com/atharvasrivas/tripmate/backend/internal/auth"
 	"github.com/atharvasrivas/tripmate/backend/internal/config"
 	"github.com/atharvasrivas/tripmate/backend/internal/realtime"
+	"github.com/atharvasrivas/tripmate/backend/internal/rescue"
 	"github.com/atharvasrivas/tripmate/backend/internal/trips"
 )
 
@@ -36,7 +37,7 @@ func TestHealthEndpointIsDBFree(t *testing.T) {
 		FrontendOrigin: "http://localhost:3000",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := newRouter(cfg, logger, nil, nil, nil, nil)
+	handler := newRouter(cfg, logger, nil, nil, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -65,7 +66,7 @@ func TestCORSAllowsConfiguredOrigin(t *testing.T) {
 		FrontendOrigin: "https://tripmate.vercel.app",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := newRouter(cfg, logger, nil, nil, nil, nil)
+	handler := newRouter(cfg, logger, nil, nil, nil, nil, nil)
 
 	req := httptest.NewRequest(http.MethodOptions, "/health", nil)
 	req.Header.Set("Origin", "https://tripmate.vercel.app")
@@ -89,7 +90,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	t.Run("valid token returns authenticated user", func(t *testing.T) {
 		handler := newRouter(cfg, logger, stubVerifier{
 			id: auth.Identity{UserID: "usr_42", Email: "atharva@example.com", Name: "Atharva"},
-		}, nil, nil, nil)
+		}, nil, nil, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		req.Header.Set("Authorization", "Bearer valid-token")
@@ -110,7 +111,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	})
 
 	t.Run("invalid token returns 401", func(t *testing.T) {
-		handler := newRouter(cfg, logger, stubVerifier{err: errors.New("bad token")}, nil, nil, nil)
+		handler := newRouter(cfg, logger, stubVerifier{err: errors.New("bad token")}, nil, nil, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		req.Header.Set("Authorization", "Bearer bad-token")
@@ -126,7 +127,7 @@ func TestAPIMeProtectedRoute(t *testing.T) {
 	t.Run("trips route returns 503 when database is unconfigured", func(t *testing.T) {
 		handler := newRouter(cfg, logger, stubVerifier{
 			id: auth.Identity{UserID: "usr_42"},
-		}, nil, nil, nil)
+		}, nil, nil, nil, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/trips", nil)
 		req.Header.Set("Authorization", "Bearer valid-token")
@@ -155,10 +156,12 @@ func TestRouterMountsTripsAndImportTogether(t *testing.T) {
 	tripHandler := trips.NewHandler(noopTripsStore{}, nil, logger)
 	importer := agent.NewImporter(nil, nil, nil, logger)
 	sseHandler := realtime.NewHandler(realtime.NewHub(), nil, logger)
+	rescueEngine := rescue.NewEngine(nil, nil, nil, "", logger)
+	rescueHandler := rescue.NewHandler(rescueEngine, noopTripsStore{}, nil, nil, nil, logger)
 
 	handler := newRouter(cfg, logger, stubVerifier{
 		id: auth.Identity{UserID: "usr_42"},
-	}, tripHandler, importer, sseHandler)
+	}, tripHandler, importer, sseHandler, rescueHandler)
 
 	// Verify GET /api/trips reaches trips.Handler.
 	reqList := httptest.NewRequest(http.MethodGet, "/api/trips", nil)
@@ -185,5 +188,23 @@ func TestRouterMountsTripsAndImportTogether(t *testing.T) {
 	handler.ServeHTTP(recSSE, reqSSE)
 	if recSSE.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected GET /api/trips/{tripId}/events -> 503 (reached SSE handler), got %d (%s)", recSSE.Code, recSSE.Body.String())
+	}
+
+	// Verify POST /api/trips/{tripId}/rescue reaches rescue.Handler (returns 503 because membership lookup is nil, NOT 404/405).
+	reqRescue := httptest.NewRequest(http.MethodPost, "/api/trips/11111111-1111-1111-1111-111111111111/rescue", bytes.NewBufferString(`{}`))
+	reqRescue.Header.Set("Authorization", "Bearer valid-token")
+	recRescue := httptest.NewRecorder()
+	handler.ServeHTTP(recRescue, reqRescue)
+	if recRescue.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected POST /api/trips/{tripId}/rescue -> 503 (reached rescue handler), got %d (%s)", recRescue.Code, recRescue.Body.String())
+	}
+
+	// Verify POST /api/trips/{tripId}/rescue/apply reaches rescue.Handler (returns 503 because membership lookup is nil, NOT 404/405).
+	reqApply := httptest.NewRequest(http.MethodPost, "/api/trips/11111111-1111-1111-1111-111111111111/rescue/apply", bytes.NewBufferString(`{}`))
+	reqApply.Header.Set("Authorization", "Bearer valid-token")
+	recApply := httptest.NewRecorder()
+	handler.ServeHTTP(recApply, reqApply)
+	if recApply.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected POST /api/trips/{tripId}/rescue/apply -> 503 (reached rescue apply handler), got %d (%s)", recApply.Code, recApply.Body.String())
 	}
 }
