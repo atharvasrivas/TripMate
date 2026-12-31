@@ -100,7 +100,7 @@ func main() {
 		rescueSelector := agent.NewGeminiRescueSelector(geminiGen)
 		bundleFetcher := rescue.NewLiveBundleFetcher(weatherClient, geoClient)
 		rescueEngine := rescue.NewEngine(rescueSelector, bundleFetcher, sseHub, "data/ubud_30.json", logger)
-		rescueHandler = rescue.NewHandler(rescueEngine, tripStore, tripStore, sseHub, logger)
+		rescueHandler = rescue.NewHandler(rescueEngine, tripStore, rescue.NewPGApplier(pool), tripStore, sseHub, logger)
 	}
 
 	var verifier auth.Verifier

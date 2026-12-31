@@ -1,7 +1,6 @@
 package rescue
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,19 +21,21 @@ const maxRescueBodyBytes = 1 << 20 // 1 MiB
 type Handler struct {
 	engine      *Engine
 	tripStore   trips.Store
+	applier     Applier
 	members     auth.MembershipLookup
 	broadcaster realtime.Broadcaster
 	logger      *slog.Logger
 }
 
-// NewHandler creates an authenticated Chi handler for rescue plan generation and application.
-func NewHandler(engine *Engine, tripStore trips.Store, members auth.MembershipLookup, broadcaster realtime.Broadcaster, logger *slog.Logger) *Handler {
+// NewHandler creates an authenticated Chi handler for rescue plan generation and atomic application.
+func NewHandler(engine *Engine, tripStore trips.Store, applier Applier, members auth.MembershipLookup, broadcaster realtime.Broadcaster, logger *slog.Logger) *Handler {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Handler{
 		engine:      engine,
 		tripStore:   tripStore,
+		applier:     applier,
 		members:     members,
 		broadcaster: broadcaster,
 		logger:      logger,
@@ -117,8 +118,21 @@ func (h *Handler) HandleApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updatedStops, err := h.applyOption(r.Context(), tripID, req.Option)
+	if h.applier == nil {
+		writeRescueError(w, http.StatusServiceUnavailable, "rescue applier unavailable")
+		return
+	}
+
+	updatedStops, err := h.applier.ApplyRescueOption(r.Context(), tripID, req.Option)
 	if err != nil {
+		if errors.Is(err, ErrLockedStopViolation) {
+			writeRescueError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		if errors.Is(err, ErrUnknownStopID) {
+			writeRescueError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeRescueStoreError(w, h.logger, "apply rescue option", err)
 		return
 	}
@@ -140,46 +154,6 @@ func (h *Handler) HandleApply(w http.ResponseWriter, r *http.Request) {
 		AppliedAt:   time.Now().UTC().Format(time.RFC3339),
 		UpdatedList: updatedStops,
 	})
-}
-
-func (h *Handler) applyOption(ctx context.Context, tripID string, opt RescueOption) ([]trips.StopDTO, error) {
-	for _, stopID := range opt.ReplacedStopIDs {
-		if err := h.tripStore.DeleteStop(ctx, tripID, stopID); err != nil && !errors.Is(err, trips.ErrNotFound) {
-			return nil, err
-		}
-	}
-
-	for _, ns := range opt.NewStops {
-		orderCopy := ns.OrderIndex
-		_, err := h.tripStore.CreateStop(ctx, trips.CreateStopParams{
-			TripID:              tripID,
-			DayNumber:           ns.DayNumber,
-			Date:                ns.Date,
-			OrderIndex:          &orderCopy,
-			ExternalPlaceID:     ns.ExternalPlaceID,
-			Name:                ns.Name,
-			Lat:                 ns.Lat,
-			Lng:                 ns.Lng,
-			StartTime:           ns.StartTime,
-			DurationMins:        ns.DurationMins,
-			Category:            ns.Category,
-			Environment:         ns.Environment,
-			OpeningHoursRaw:     ns.OpeningHoursRaw,
-			IsLocked:            ns.IsLocked,
-			Currency:            ns.Currency,
-			CostSource:          ns.CostSource,
-			EstimatedCostMinor:  ns.EstimatedCostMinor,
-			ActualCostMinor:     ns.ActualCostMinor,
-			RefundedAmountMinor: ns.RefundedAmountMinor,
-			Status:              ns.Status,
-			DisruptionReason:    ns.DisruptionReason,
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return h.tripStore.ListStopsByTrip(ctx, tripID)
 }
 
 func (h *Handler) authorizeEditor(w http.ResponseWriter, r *http.Request) (string, bool) {

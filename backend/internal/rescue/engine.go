@@ -214,8 +214,33 @@ func (e *Engine) hydrateOption(
 		stopsByID[s.ID] = s
 	}
 
+	// Deduplicate replacedStopIDs and ensure any rescheduled existing stop (Option C Day-Swap)
+	// is included so /rescue/apply moves it cleanly without duplicating it or skewing budgetDeltaMinor.
+	replacedSet := make(map[string]struct{}, len(sel.ReplacedStopIDs)+len(sel.RescheduledExistingStops))
+	replacedIDs := make([]string, 0, len(sel.ReplacedStopIDs)+len(sel.RescheduledExistingStops))
+	for _, rawID := range sel.ReplacedStopIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, dup := replacedSet[id]; !dup {
+			replacedSet[id] = struct{}{}
+			replacedIDs = append(replacedIDs, id)
+		}
+	}
+	for _, rs := range sel.RescheduledExistingStops {
+		id := strings.TrimSpace(rs.StopID)
+		if id == "" {
+			continue
+		}
+		if _, dup := replacedSet[id]; !dup {
+			replacedSet[id] = struct{}{}
+			replacedIDs = append(replacedIDs, id)
+		}
+	}
+
 	var removedCost int64
-	for _, id := range sel.ReplacedStopIDs {
+	for _, id := range replacedIDs {
 		if s, ok := stopsByID[id]; ok {
 			removedCost += s.EstimatedCostMinor
 		}
@@ -332,7 +357,7 @@ func (e *Engine) hydrateOption(
 		PerPersonDeltaMinor: SplitMinorEqually(budgetDelta, memberCount),
 		TransitDeltaMins:    transitMins,
 		RouteGeoJSON:        routeGeoJSON,
-		ReplacedStopIDs:     sel.ReplacedStopIDs,
+		ReplacedStopIDs:     replacedIDs,
 		NewStops:            newStops,
 		VerifiedAt:          verifiedAt,
 	}

@@ -77,7 +77,8 @@ func ValidateSelection(
 	return nil
 }
 
-// ValidateApplyOption verifies an option submitted to /rescue/apply never touches a locked stop.
+// ValidateApplyOption verifies an option submitted to /rescue/apply never touches a locked stop
+// and only inserts well-formed replacement stops.
 func ValidateApplyOption(opt RescueOption, existingStops []trips.StopDTO) error {
 	stopsByID := make(map[string]trips.StopDTO, len(existingStops))
 	for _, s := range existingStops {
@@ -90,6 +91,25 @@ func ValidateApplyOption(opt RescueOption, existingStops []trips.StopDTO) error 
 		}
 		if stop.IsLocked {
 			return fmt.Errorf("%w: cannot touch locked stop %q (%s)", ErrLockedStopViolation, stop.Name, stop.ID)
+		}
+	}
+	for i, ns := range opt.NewStops {
+		if strings.TrimSpace(ns.Name) == "" {
+			return fmt.Errorf("newStops[%d]: name is required", i)
+		}
+		if ns.DayNumber < 1 {
+			return fmt.Errorf("newStops[%d]: dayNumber must be >= 1", i)
+		}
+		if ns.DurationMins <= 0 {
+			return fmt.Errorf("newStops[%d]: durationMins must be > 0", i)
+		}
+		if ns.IsLocked {
+			return fmt.Errorf("%w: rescue cannot insert locked stop %q", ErrLockedStopViolation, ns.Name)
+		}
+		if ns.ID != "" {
+			if existing, exists := stopsByID[strings.TrimSpace(ns.ID)]; exists && existing.IsLocked {
+				return fmt.Errorf("%w: cannot overwrite locked stop %q (%s)", ErrLockedStopViolation, existing.Name, existing.ID)
+			}
 		}
 	}
 	return nil

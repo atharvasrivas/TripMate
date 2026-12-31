@@ -1,17 +1,22 @@
 package rescue
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/atharvasrivas/tripmate/backend/internal/agent"
+	"github.com/atharvasrivas/tripmate/backend/internal/auth"
 	"github.com/atharvasrivas/tripmate/backend/internal/providers"
 	"github.com/atharvasrivas/tripmate/backend/internal/realtime"
 	"github.com/atharvasrivas/tripmate/backend/internal/trips"
+	"github.com/go-chi/chi/v5"
 )
 
 type stubSelector struct {
@@ -232,4 +237,213 @@ func TestEngineReturns4VerifiedOptionsAndHandles429Fallback(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("expected SSE rescue_trace broadcast")
 	}
+}
+
+func TestInferCategoryRecognizesCanonicalFallbackCategories(t *testing.T) {
+	if got := InferCategoryFromGeoapify([]string{"food"}, "Tukies Coconut Shop Ubud"); got != "food" {
+		t.Fatalf("expected food, got %q", got)
+	}
+	if got := InferCategoryFromGeoapify([]string{"activity"}, "Threads of Life Textile Gallery"); got != "activity" {
+		t.Fatalf("expected activity, got %q", got)
+	}
+	if got := InferCategoryFromGeoapify([]string{"catering.cafe"}, "Some Place"); got != "food" {
+		t.Fatalf("expected food for catering.cafe, got %q", got)
+	}
+}
+
+func TestDaySwapDeduplicatesRescheduledStopAndPreservesBudgetDelta(t *testing.T) {
+	trip, stops := sampleUbudTripAndStops()
+	eng := NewEngine(
+		stubSelector{
+			plans: []agent.LlmRescuePlanSelection{
+				{
+					Strategy:        "dayswap",
+					Title:           "Smart Day-Swap",
+					Rationale:       "Move rice terrace to sunny day 4",
+					ReplacedStopIDs: []string{}, // Intentionally omitted by LLM; engine must include rescheduled stop.
+					SelectedCandidatePlaceIDs: []agent.SelectedCandidateSlot{
+						{CandidatePlaceID: "geo_arma", TargetStartTime: "09:00", TargetDurationMins: 120, TargetDayNumber: 2},
+					},
+					RescheduledExistingStops: []agent.RescheduledStopSlot{
+						{StopID: "stop_rice_terrace", TargetDayNumber: 4, TargetStartTime: "09:00"},
+					},
+				},
+			},
+		},
+		stubFetcher{
+			bundle: providers.RescueBundle{
+				Candidates: []providers.CandidateVenue{
+					{
+						Place: providers.GeocodedPlace{
+							ExternalPlaceID: "geo_arma",
+							Name:            "ARMA Museum",
+							Lat:             -8.5234,
+							Lng:             115.2625,
+							Categories:      []string{"entertainment.museum"},
+						},
+						Matrix: &providers.MatrixCell{DurationMins: 10},
+					},
+				},
+			},
+		},
+		nil,
+		filepath.Join("..", "..", "data", "ubud_30.json"),
+		nil,
+	)
+
+	resp, err := eng.GenerateOptions(context.Background(), trip, stops, RescueRequest{DayNumber: 2, MemberCount: 2})
+	if err != nil {
+		t.Fatalf("GenerateOptions failed: %v", err)
+	}
+
+	optC := resp.Options[2]
+	if optC.ID != "dayswap" {
+		t.Fatalf("expected option[2] dayswap, got %q", optC.ID)
+	}
+	if len(optC.ReplacedStopIDs) != 1 || optC.ReplacedStopIDs[0] != "stop_rice_terrace" {
+		t.Fatalf("expected ReplacedStopIDs=[stop_rice_terrace], got %v", optC.ReplacedStopIDs)
+	}
+	// ARMA Museum (sightseeing = 50000) + rescheduled rice terrace (65000) - removed rice terrace (65000) = +50000.
+	if optC.BudgetDeltaMinor != 50000 {
+		t.Fatalf("expected BudgetDeltaMinor=50000, got %d", optC.BudgetDeltaMinor)
+	}
+}
+
+type stubTripStore struct {
+	trips.Store
+	trip  trips.TripDTO
+	stops []trips.StopDTO
+}
+
+func (s stubTripStore) GetTripByID(_ context.Context, _ string) (trips.TripDTO, error) {
+	return s.trip, nil
+}
+
+func (s stubTripStore) ListStopsByTrip(_ context.Context, _ string) ([]trips.StopDTO, error) {
+	return s.stops, nil
+}
+
+type stubMembership struct {
+	role     auth.Role
+	isMember bool
+}
+
+func (s stubMembership) GetTripMemberRole(_ context.Context, _, _ string) (auth.Role, bool, error) {
+	return s.role, s.isMember, nil
+}
+
+type stubApplier struct {
+	result []trips.StopDTO
+	err    error
+	called bool
+}
+
+func (s *stubApplier) ApplyRescueOption(_ context.Context, _ string, _ RescueOption) ([]trips.StopDTO, error) {
+	s.called = true
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.result, nil
+}
+
+func newRescueTestRequest(method, path, tripID string, body []byte) *http.Request {
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("tripId", tripID)
+	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+	ctx = auth.WithIdentity(ctx, auth.Identity{UserID: "usr_editor"})
+	return req.WithContext(ctx)
+}
+
+func TestRescueHandlersRBACLockProtectionAndSSE(t *testing.T) {
+	trip, stops := sampleUbudTripAndStops()
+	hub := realtime.NewHub()
+	eng := NewEngine(stubSelector{err: agent.ErrRateLimited}, stubFetcher{err: errors.New("offline")}, hub, filepath.Join("..", "..", "data", "ubud_30.json"), nil)
+
+	t.Run("viewer is forbidden from triggering rescue", func(t *testing.T) {
+		h := NewHandler(eng, stubTripStore{trip: trip, stops: stops}, &stubApplier{}, stubMembership{role: auth.RoleViewer, isMember: true}, hub, nil)
+		req := newRescueTestRequest(http.MethodPost, "/api/trips/"+trip.ID+"/rescue", trip.ID, []byte(`{"dayNumber":2}`))
+		rec := httptest.NewRecorder()
+		h.HandleRescue(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for viewer, got %d (%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("apply rejects locked stop with 422 and never calls applier", func(t *testing.T) {
+		applier := &stubApplier{}
+		h := NewHandler(eng, stubTripStore{trip: trip, stops: stops}, applier, stubMembership{role: auth.RoleEditor, isMember: true}, hub, nil)
+		payload, _ := json.Marshal(ApplyRescueRequest{
+			Option: RescueOption{
+				ID:              "budget",
+				ReplacedStopIDs: []string{"stop_sunset_dinner"},
+			},
+		})
+		req := newRescueTestRequest(http.MethodPost, "/api/trips/"+trip.ID+"/rescue/apply", trip.ID, payload)
+		rec := httptest.NewRecorder()
+		h.HandleApply(rec, req)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("expected 422 on locked stop, got %d (%s)", rec.Code, rec.Body.String())
+		}
+		if applier.called {
+			t.Fatal("expected applier NOT to be called on locked stop violation")
+		}
+	})
+
+	t.Run("apply persists atomically and broadcasts itinerary_updated", func(t *testing.T) {
+		subCh, unsub := hub.Subscribe(trip.ID)
+		defer unsub()
+
+		applier := &stubApplier{result: stops}
+		h := NewHandler(eng, stubTripStore{trip: trip, stops: stops}, applier, stubMembership{role: auth.RoleEditor, isMember: true}, hub, nil)
+		payload, _ := json.Marshal(ApplyRescueRequest{
+			Option: RescueOption{
+				ID:              "skip",
+				ReplacedStopIDs: []string{"stop_rice_terrace"},
+				NewStops:        []trips.StopDTO{},
+			},
+		})
+		req := newRescueTestRequest(http.MethodPost, "/api/trips/"+trip.ID+"/rescue/apply", trip.ID, payload)
+		rec := httptest.NewRecorder()
+		h.HandleApply(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 on valid apply, got %d (%s)", rec.Code, rec.Body.String())
+		}
+		if !applier.called {
+			t.Fatal("expected atomic applier to be called")
+		}
+		select {
+		case evt := <-subCh:
+			if evt.Type != realtime.EventItineraryUpdated {
+				t.Fatalf("expected itinerary_updated SSE event, got %s", evt.Type)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("expected itinerary_updated SSE broadcast")
+		}
+	})
+
+	t.Run("apply error returns 500 and emits no SSE broadcast", func(t *testing.T) {
+		subCh, unsub := hub.Subscribe(trip.ID)
+		defer unsub()
+
+		applier := &stubApplier{err: errors.New("tx rolled back")}
+		h := NewHandler(eng, stubTripStore{trip: trip, stops: stops}, applier, stubMembership{role: auth.RoleEditor, isMember: true}, hub, nil)
+		payload, _ := json.Marshal(ApplyRescueRequest{
+			Option: RescueOption{
+				ID:              "skip",
+				ReplacedStopIDs: []string{"stop_rice_terrace"},
+			},
+		})
+		req := newRescueTestRequest(http.MethodPost, "/api/trips/"+trip.ID+"/rescue/apply", trip.ID, payload)
+		rec := httptest.NewRecorder()
+		h.HandleApply(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 on applier failure, got %d", rec.Code)
+		}
+		select {
+		case evt := <-subCh:
+			t.Fatalf("unexpected SSE broadcast on rollback: %+v", evt)
+		case <-time.After(100 * time.Millisecond):
+		}
+	})
 }

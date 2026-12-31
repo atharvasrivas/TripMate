@@ -22,10 +22,14 @@ func EstimateVenueCostMinor(category string, freeOSM bool) (int64, string) {
 	return CategoryCostMinor["sightseeing"], "estimated_category_cost"
 }
 
-// InferCategoryFromGeoapify maps Geoapify category tags to TripMate's 5 locked stop categories.
+// InferCategoryFromGeoapify maps canonical TripMate categories or Geoapify category tags to TripMate's 5 locked stop categories.
 func InferCategoryFromGeoapify(categories []string, name string) string {
 	for _, cat := range categories {
-		lower := strings.ToLower(cat)
+		lower := strings.ToLower(strings.TrimSpace(cat))
+		switch lower {
+		case "sightseeing", "food", "hotel", "activity", "transit":
+			return lower
+		}
 		switch {
 		case strings.HasPrefix(lower, "catering."):
 			return "food"

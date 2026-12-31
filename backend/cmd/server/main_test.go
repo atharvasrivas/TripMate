@@ -157,7 +157,7 @@ func TestRouterMountsTripsAndImportTogether(t *testing.T) {
 	importer := agent.NewImporter(nil, nil, nil, logger)
 	sseHandler := realtime.NewHandler(realtime.NewHub(), nil, logger)
 	rescueEngine := rescue.NewEngine(nil, nil, nil, "", logger)
-	rescueHandler := rescue.NewHandler(rescueEngine, noopTripsStore{}, nil, nil, logger)
+	rescueHandler := rescue.NewHandler(rescueEngine, noopTripsStore{}, nil, nil, nil, logger)
 
 	handler := newRouter(cfg, logger, stubVerifier{
 		id: auth.Identity{UserID: "usr_42"},
