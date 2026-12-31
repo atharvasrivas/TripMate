@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +23,7 @@ type Config struct {
 	GeoapifyAPIKey     string
 	SentinelInterval   time.Duration
 	RescueFallbackPath string
+	AIRateLimitPerMin  int
 }
 
 // Load reads configuration from the environment with safe local defaults.
@@ -30,6 +32,12 @@ func Load() (Config, error) {
 	sentinelInterval, err := time.ParseDuration(sentinelStr)
 	if err != nil || sentinelInterval <= 0 {
 		return Config{}, fmt.Errorf("invalid SENTINEL_INTERVAL %q: must be a positive duration", sentinelStr)
+	}
+
+	aiRateLimitStr := getEnv("AI_RATE_LIMIT_PER_MIN", "10")
+	aiRateLimit, err := strconv.Atoi(aiRateLimitStr)
+	if err != nil || aiRateLimit < 0 {
+		return Config{}, fmt.Errorf("invalid AI_RATE_LIMIT_PER_MIN %q: must be a non-negative integer", aiRateLimitStr)
 	}
 
 	rawOrigins := getEnv("FRONTEND_ORIGIN", "http://localhost:3000")
@@ -53,6 +61,7 @@ func Load() (Config, error) {
 		GeoapifyAPIKey:     strings.TrimSpace(os.Getenv("GEOAPIFY_API_KEY")),
 		SentinelInterval:   sentinelInterval,
 		RescueFallbackPath: getEnv("RESCUE_FALLBACK_PATH", "data/ubud_30.json"),
+		AIRateLimitPerMin:  aiRateLimit,
 	}, nil
 }
 
