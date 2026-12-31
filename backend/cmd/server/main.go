@@ -18,6 +18,7 @@ import (
 	"github.com/atharvasrivas/tripmate/backend/internal/providers"
 	"github.com/atharvasrivas/tripmate/backend/internal/realtime"
 	"github.com/atharvasrivas/tripmate/backend/internal/rescue"
+	"github.com/atharvasrivas/tripmate/backend/internal/sentinel"
 	"github.com/atharvasrivas/tripmate/backend/internal/trips"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -73,6 +74,7 @@ func main() {
 	var importer *agent.Importer
 	var sseHandler *realtime.Handler
 	var rescueHandler *rescue.Handler
+	var sentinelHandler *sentinel.Handler
 	if pool != nil {
 		tripStore := trips.NewPGStore(pool)
 		tripHandler = trips.NewHandler(tripStore, tripStore, logger).WithBroadcaster(sseHub)
@@ -101,6 +103,18 @@ func main() {
 		bundleFetcher := rescue.NewLiveBundleFetcher(weatherClient, geoClient)
 		rescueEngine := rescue.NewEngine(rescueSelector, bundleFetcher, sseHub, "data/ubud_30.json", logger)
 		rescueHandler = rescue.NewHandler(rescueEngine, tripStore, rescue.NewPGApplier(pool), tripStore, sseHub, logger)
+
+		sentinelWatcher := sentinel.NewWatcher(
+			weatherClient,
+			rescueEngine,
+			tripStore,
+			sentinel.NewPGActiveTripLister(pool),
+			appCache,
+			sseHub,
+			logger,
+		)
+		sentinelHandler = sentinel.NewHandler(sentinelWatcher, tripStore, tripStore, logger)
+		go sentinelWatcher.Start(rootCtx, cfg.SentinelInterval)
 	}
 
 	var verifier auth.Verifier
@@ -120,7 +134,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           newRouter(cfg, logger, verifier, tripHandler, importer, sseHandler, rescueHandler),
+		Handler:           newRouter(cfg, logger, verifier, tripHandler, importer, sseHandler, rescueHandler, sentinelHandler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -137,6 +151,7 @@ func main() {
 	<-stop
 
 	logger.Info("shutting down TripMate backend")
+	rootCancel()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -147,7 +162,7 @@ func main() {
 	logger.Info("shutdown complete")
 }
 
-func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler, importer *agent.Importer, sseHandler *realtime.Handler, rescueHandler *rescue.Handler) http.Handler {
+func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, tripHandler *trips.Handler, importer *agent.Importer, sseHandler *realtime.Handler, rescueHandler *rescue.Handler, sentinelHandler *sentinel.Handler) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
@@ -223,6 +238,19 @@ func newRouter(cfg config.Config, logger *slog.Logger, verifier auth.Verifier, t
 			}
 			api.Post("/trips/{tripId}/rescue", rescueUnavailable)
 			api.Post("/trips/{tripId}/rescue/apply", rescueUnavailable)
+		}
+
+		if sentinelHandler != nil {
+			api.Post("/trips/{tripId}/sentinel/check", sentinelHandler.HandleCheck)
+			api.Get("/trips/{tripId}/sentinel/rescue", sentinelHandler.HandleGetCachedRescue)
+		} else {
+			sentinelUnavailable := func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "sentinel service unavailable"})
+			}
+			api.Post("/trips/{tripId}/sentinel/check", sentinelUnavailable)
+			api.Get("/trips/{tripId}/sentinel/rescue", sentinelUnavailable)
 		}
 
 		if tripHandler != nil {
